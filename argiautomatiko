@@ -1,0 +1,110 @@
+#include <ESP8266WiFi.h>
+#include <PubSubClient.h>
+
+// --- WiFi Konfigurazioa ---
+const char* ssid = "OLP";
+const char* password = "oteitzaLP";
+
+// --- ThingsBoard Konfigurazioa ---
+// He cambiado a mqtt.thingsboard.cloud que suele ser más estable que eu.
+const char* mqtt_server = "eu.thingsboard.cloud"; 
+const char* token = "VT3rM4QEEUkHXMbb5ew9";
+
+// --- NodeMCU Pinak ---
+const int ldrPina = A0;
+const int ledPina = D5;
+
+// --- Aldagaiak ---
+const int argiMuga = 60; 
+unsigned long azkenBidalpena = 0;
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+void setup_wifi() {
+  delay(10);
+  Serial.println("\nWiFi-ra konektatzen...");
+  WiFi.mode(WIFI_STA); // Asegura modo cliente
+  WiFi.begin(ssid, password);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\n[WiFi] Konektatuta!");
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    Serial.print("ThingsBoard-era konektatzen...");
+    
+    // IMPORTANTE: El nombre de usuario DEBE ser el token.
+    // El ID del cliente (NodeMCU_Daniel) debe ser único.
+    if (client.connect("NodeMCU_Daniel_99", token, NULL)) {
+      Serial.println(" [OK] Konektatuta!");
+    } else {
+      Serial.print(" [ERROREA] rc=");
+      Serial.print(client.state());
+      Serial.println(" 5 segundotan berriro saiatuko da...");
+      
+      // Si el WiFi se ha caído, lo reiniciamos
+      if (WiFi.status() != WL_CONNECTED) {
+        setup_wifi();
+      }
+      delay(5000);
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(ledPina, OUTPUT);
+  
+  setup_wifi();
+  // Aumentamos el tiempo de espera (KeepAlive) para que no se desconecte tan rápido
+  client.setServer(mqtt_server, 1883);
+  client.setKeepAlive(60); 
+}
+
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    setup_wifi();
+  }
+  
+  if (!client.connected()) {
+    reconnect();
+  }
+  
+  client.loop(); // Mantiene viva la conexión
+
+  unsigned long orain = millis();
+  
+  // Enviamos cada 5 segundos para no saturar la red del centro (que suele dar errores -4)
+  if (orain - azkenBidalpena > 5000) {
+    int argiBalioaGordina = analogRead(ldrPina);
+    int argiMaila = map(argiBalioaGordina, 0, 1023, 0, 100);
+    
+    // Limites
+    if (argiMaila < 1) argiMaila = 1;
+    if (argiMaila > 100) argiMaila = 100;
+
+    bool ledPiztuta = (argiMaila <= argiMuga);
+    digitalWrite(ledPina, ledPiztuta ? HIGH : LOW);
+
+    // Creamos el JSON
+    char payload[128];
+    snprintf(payload, sizeof(payload), "{\"argi_maila\":%d, \"led_piztuta\":%s}", 
+             argiMaila, ledPiztuta ? "true" : "false");
+
+    Serial.print("Bidaltzen: ");
+    Serial.println(payload);
+
+    if (client.publish("v1/devices/me/telemetry", payload)) {
+      Serial.println(">>> ✅ Bidalketa ONDO.");
+    } else {
+      Serial.println(">>> ❌ Bidalketa HUTS EGIN DU.");
+    }
+    
+    azkenBidalpena = orain;
+  }
+}
